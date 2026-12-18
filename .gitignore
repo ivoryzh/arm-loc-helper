@@ -22,3 +22,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Python tests
+__pycache__/
+.pytest_cache/
+
+# ChemLab-Assets models (CC BY-NC 4.0: non-commercial use, with credit; see README): node scripts/fetch-quantos.mjs
+public/vendor/

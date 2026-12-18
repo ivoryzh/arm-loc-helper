@@ -1,10 +1,21 @@
 import React, { useMemo, useRef, useState, useEffect } from 'react';
-import { Canvas } from '@react-three/fiber';
+import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, Grid, Text, Sphere, Billboard, Bounds, useBounds, Line } from '@react-three/drei';
 import { ZoomIn, ZoomOut, Focus } from 'lucide-react';
 import RobotArm from './RobotArm';
 import CustomModelViewer from './CustomModelViewer';
+import Quantos from './Quantos';
+import { BALANCE_WAYPOINTS, setDoors } from '../../lib/quantos';
+import type { BalanceDoor, QuantosDoors } from '../../lib/quantos';
 import type { ParsedLocation, GridConfig, URModel, MoveSequenceItem, CustomModel } from '../../types';
+import { MAX_ROWS, lastColWell, lastRowWell, trayProblem, traySteps, wellPosition } from '../../lib/tray';
+
+const fieldStyle: React.CSSProperties = { width: '100%', boxSizing: 'border-box', background: '#1e293b', border: '1px solid #334155', color: 'white', padding: '4px 6px', borderRadius: '4px', fontSize: '0.8rem' };
+const fieldLabel: React.CSSProperties = { fontSize: '0.7rem', color: '#94a3b8' };
+const fieldBox: React.CSSProperties = { display: 'flex', flexDirection: 'column', gap: '4px' };
+const mm = (v: number[]) => (Math.hypot(v[0], v[1], v[2]) * 1000).toFixed(1);
+const doorButton: React.CSSProperties = { background: 'var(--card-bg)', border: '1px solid var(--panel-border)', color: 'var(--text-main)', borderRadius: '4px', padding: '2px 8px', fontSize: '0.75rem', cursor: 'pointer' };
+const smallNumber: React.CSSProperties = { width: '52px', padding: '2px 4px', background: 'var(--card-bg)', border: '1px solid var(--panel-border)', color: 'var(--text-main)', borderRadius: '4px', fontSize: '0.75rem' };
 
 interface VisualizerProps {
   locations: ParsedLocation[];
@@ -16,7 +27,7 @@ interface VisualizerProps {
   selectedModel: URModel;
   customModels?: CustomModel[];
   onSelectLocation: (name: string | null) => void;
-  onConfigChange: (locName: string, field: keyof GridConfig, value: number | boolean) => void;
+  onConfigChange: <K extends keyof GridConfig>(locName: string, field: K, value: GridConfig[K]) => void;
 }
 
 const BoundsController = () => {
@@ -29,9 +40,35 @@ const BoundsController = () => {
   return null;
 };
 
+// Looks at the balance from beside the arm's way in (so the arm does not block it), a little above.
+const BalanceFocus = ({ seat }: { seat: [number, number, number] }) => {
+  const camera = useThree(s => s.camera);
+  const controls = useThree(s => s.controls) as any;
+  useEffect(() => {
+    const focus = () => {
+      if (!controls) return;
+      const [x, y, z] = seat; // the arm's base frame
+      const d = Math.hypot(x, y) || 1;
+      const [ux, uy] = [x / d, y / d]; // from the arm's base toward the balance
+      const [cx, cy] = [x - 0.4 * ux + 0.75 * uy, y - 0.4 * uy - 0.75 * ux];
+      controls.target.set(x, z - 0.1, -y);
+      camera.position.set(cx, z + 0.3, -cy);
+      controls.update();
+    };
+    window.addEventListener('focus-balance', focus);
+    return () => window.removeEventListener('focus-balance', focus);
+  }, [camera, controls, seat]);
+  return null;
+};
+
 const CoordinateVisualizer: React.FC<VisualizerProps> = ({ locations, sequence, showPath, gridConfigs, selectedLocation, selectedLocationData, selectedModel, customModels = [], onSelectLocation, onConfigChange }) => {
   const controlsRef = useRef<any>(null);
   const [activeSegment, setActiveSegment] = useState<number | null>(null);
+  const [doors, setDoorState] = useState<QuantosDoors>({ front: false, side: false });
+  const [panDropMm, setPanDropMm] = useState(0); // how far the pan sits below the waypoint
+  const [balanceTurnDeg, setBalanceTurnDeg] = useState(90); // its left side door faces the arm
+  const [quantosError, setQuantosError] = useState<string | null>(null);
+  const changeDoors = (door: BalanceDoor, open: boolean) => setDoorState(d => setDoors(d, door, open));
 
   const handleZoom = (direction: 'in' | 'out') => {
     if (controlsRef.current) {
@@ -103,6 +140,15 @@ const CoordinateVisualizer: React.FC<VisualizerProps> = ({ locations, sequence, 
 
   const selectedPoint = useMemo(() => points.find(p => p.name === selectedLocation), [points, selectedLocation]);
 
+  // The balance stands where the LLE script puts a holder or vial on its pan.
+  const balancePoint = useMemo(() => {
+    for (const name of BALANCE_WAYPOINTS) {
+      const p = points.find(pt => pt.name === name);
+      if (p) return p;
+    }
+    return null;
+  }, [points]);
+
   if (points.length === 0) {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#64748b' }}>
@@ -137,6 +183,17 @@ const CoordinateVisualizer: React.FC<VisualizerProps> = ({ locations, sequence, 
       {customModels.map(model => (
         <CustomModelViewer key={model.id} model={model} />
       ))}
+      {balancePoint && (
+        <>
+          <Quantos
+            seat={[balancePoint.x, balancePoint.y, balancePoint.z - panDropMm / 1000]}
+            yaw={balanceTurnDeg * Math.PI / 180}
+            doors={doors}
+            onError={(e) => setQuantosError(e.message)}
+          />
+          <BalanceFocus seat={[balancePoint.x, balancePoint.y, balancePoint.z]} />
+        </>
+      )}
 
       <Bounds fit clip observe margin={1.2}>
         <BoundsController />
@@ -208,14 +265,13 @@ const CoordinateVisualizer: React.FC<VisualizerProps> = ({ locations, sequence, 
         const traySpheres = [];
         
         if (isTray) {
+          const steps = traySteps([p.x, p.y, p.z], p.config, locations);
           for (let row = 0; row < p.config.rows; row++) {
             for (let col = 0; col < p.config.cols; col++) {
               if (row === 0 && col === 0) continue; // Skip origin, we draw it below
-              
-              const tx = p.x + (col * p.config.dx);
-              const ty = p.y + (row * p.config.dy);
-              const tz = p.z;
-              
+
+              const [tx, ty, tz] = wellPosition([p.x, p.y, p.z], steps, row, col);
+
               traySpheres.push(
                 <Sphere 
                   key={`${p.name}-${col}-${row}`} 
@@ -267,6 +323,41 @@ const CoordinateVisualizer: React.FC<VisualizerProps> = ({ locations, sequence, 
       </Bounds>
       </Canvas>
       
+      {/* Quantos doors, as the LLE deck's open_balance_door / close_balance_door(door=...) */}
+      {balancePoint && (
+        <div style={{ position: 'absolute', top: '56px', left: '10px', zIndex: 10, background: 'var(--overlay-bg)', border: '1px solid var(--panel-border)', borderRadius: '8px', padding: '8px 12px', color: 'var(--text-main)', fontSize: '0.8rem', display: 'grid', gridTemplateColumns: 'auto auto auto auto', gap: '6px', alignItems: 'center' }}>
+          <strong style={{ gridColumn: 'span 3' }} title={`Pan under ${balancePoint.name.replace(/_p$/, '')}`}>
+            Quantos <span style={{ fontWeight: 'normal', color: 'var(--text-muted)' }}>· front {doors.front ? 'open' : 'closed'} · side {doors.side ? 'open' : 'closed'}</span>
+          </strong>
+          <button onClick={() => window.dispatchEvent(new Event('focus-balance'))} style={doorButton} title="Point the camera at the balance">
+            View
+          </button>
+          {quantosError ? (
+            <span style={{ gridColumn: 'span 4', color: '#fbbf24' }} title={quantosError}>Model not found: run node scripts/fetch-quantos.mjs</span>
+          ) : ([true, false] as const).map(open => (
+            <React.Fragment key={String(open)}>
+              <span style={{ color: 'var(--text-muted)' }}>{open ? 'Open' : 'Close'}</span>
+              {(['front', 'side', 'all'] as const).map(door => {
+                const already = door === 'all' ? doors.front === open && doors.side === open : doors[door] === open;
+                return (
+                  <button key={door} disabled={already} onClick={() => changeDoors(door, open)} style={{ ...doorButton, opacity: already ? 0.4 : 1, cursor: already ? 'default' : 'pointer' }}>
+                    {door}
+                  </button>
+                );
+              })}
+            </React.Fragment>
+          ))}
+          <label style={{ gridColumn: 'span 4', display: 'flex', gap: '6px', alignItems: 'center', color: 'var(--text-muted)' }} title="The waypoint is the gripper's fingertip, so the pan is lower by however high the fingers hold the holder or vial">
+            Pan <input type="number" step="5" value={panDropMm} onChange={e => setPanDropMm(parseFloat(e.target.value) || 0)} style={smallNumber} /> mm below
+            <span style={{ marginLeft: '4px' }}>Turn</span> <input type="number" step="90" value={balanceTurnDeg} onChange={e => setBalanceTurnDeg(parseFloat(e.target.value) || 0)} style={smallNumber} />°
+          </label>
+          <span style={{ gridColumn: 'span 4', color: 'var(--text-muted)', fontSize: '0.7rem' }}>
+            Model: <a href="https://huggingface.co/datasets/MBZUAI/ChemLab-Assets" target="_blank" rel="noreferrer" style={{ color: 'inherit' }}>ChemLab-Assets</a>, Song et al. (MBZUAI),{' '}
+            <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer" style={{ color: 'inherit' }}>CC BY-NC 4.0</a>
+          </span>
+        </div>
+      )}
+
       {/* Absolute overlay outside of Canvas */}
       {selectedPoint && (
         <div style={{
@@ -302,48 +393,61 @@ const CoordinateVisualizer: React.FC<VisualizerProps> = ({ locations, sequence, 
             Convert to Tray Array
           </label>
           
-          {selectedPoint.config?.isGrid && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Cols (X)</label>
-                <input 
-                  type="number" 
-                  value={selectedPoint.config.cols} 
-                  onChange={(e) => onConfigChange(selectedPoint.name, 'cols', parseInt(e.target.value) || 0)}
-                  style={{ width: '100%', boxSizing: 'border-box', background: '#1e293b', border: '1px solid #334155', color: 'white', padding: '4px 6px', borderRadius: '4px', fontSize: '0.8rem' }}
-                />
+          {selectedPoint.config?.isGrid && (() => {
+            const config = selectedPoint.config;
+            const corners = config.mode === 'corners';
+            const problem = trayProblem(config, locations);
+            const steps = traySteps([selectedPoint.x, selectedPoint.y, selectedPoint.z], config, locations);
+            const others = locations.filter(l => l.type === 'p' && l.name !== selectedPoint.name);
+            const cornerSelect = (field: 'rowEnd' | 'colEnd', well: string) => (
+              <div style={{ ...fieldBox, gridColumn: 'span 2' }}>
+                <label style={fieldLabel}>Taught point of well {well}</label>
+                <select value={config[field] ?? ''} onChange={(e) => onConfigChange(selectedPoint.name, field, e.target.value || undefined)} style={fieldStyle}>
+                  <option value="">Choose…</option>
+                  {others.map(l => <option key={l.name} value={l.name}>{l.name.replace(/_p$/, '')}</option>)}
+                </select>
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Rows (Y)</label>
-                <input 
-                  type="number" 
-                  value={selectedPoint.config.rows} 
-                  onChange={(e) => onConfigChange(selectedPoint.name, 'rows', parseInt(e.target.value) || 0)}
-                  style={{ width: '100%', boxSizing: 'border-box', background: '#1e293b', border: '1px solid #334155', color: 'white', padding: '4px 6px', borderRadius: '4px', fontSize: '0.8rem' }}
-                />
+            );
+            return (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div style={fieldBox}>
+                  <label style={fieldLabel}>{corners ? 'Columns (1, 2…)' : 'Cols (X)'}</label>
+                  <input type="number" min={1} value={config.cols} onChange={(e) => onConfigChange(selectedPoint.name, 'cols', parseInt(e.target.value) || 0)} style={fieldStyle} />
+                </div>
+                <div style={fieldBox}>
+                  <label style={fieldLabel}>{corners ? 'Rows (A, B…)' : 'Rows (Y)'}</label>
+                  <input type="number" min={1} max={MAX_ROWS} value={config.rows} onChange={(e) => onConfigChange(selectedPoint.name, 'rows', parseInt(e.target.value) || 0)} style={fieldStyle} />
+                </div>
+                <div style={{ ...fieldBox, gridColumn: 'span 2' }}>
+                  <label style={fieldLabel}>Well spacing from</label>
+                  <select value={corners ? 'corners' : 'spacing'} onChange={(e) => onConfigChange(selectedPoint.name, 'mode', e.target.value as 'spacing' | 'corners')} style={fieldStyle}>
+                    <option value="corners">Taught corners (follows a tray at an angle)</option>
+                    <option value="spacing">dX / dY along the base axes</option>
+                  </select>
+                </div>
+                {corners ? (
+                  <>
+                    {config.cols > 1 && cornerSelect('rowEnd', lastColWell(config.cols))}
+                    {config.rows > 1 && cornerSelect('colEnd', lastRowWell(config.rows))}
+                  </>
+                ) : (
+                  <>
+                    <div style={fieldBox}>
+                      <label style={fieldLabel}>dX (m)</label>
+                      <input type="number" step="0.001" value={config.dx} onChange={(e) => onConfigChange(selectedPoint.name, 'dx', parseFloat(e.target.value) || 0)} style={fieldStyle} />
+                    </div>
+                    <div style={fieldBox}>
+                      <label style={fieldLabel}>dY (m)</label>
+                      <input type="number" step="0.001" value={config.dy} onChange={(e) => onConfigChange(selectedPoint.name, 'dy', parseFloat(e.target.value) || 0)} style={fieldStyle} />
+                    </div>
+                  </>
+                )}
+                <div style={{ gridColumn: 'span 2', fontSize: '0.75rem', color: problem ? '#fbbf24' : '#94a3b8' }}>
+                  {problem ?? `Wells ${mm(steps.colStep)} mm apart along a row, ${mm(steps.rowStep)} mm between rows`}
+                </div>
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.7rem', color: '#94a3b8' }}>dX (m)</label>
-                <input 
-                  type="number" 
-                  step="0.001"
-                  value={selectedPoint.config.dx} 
-                  onChange={(e) => onConfigChange(selectedPoint.name, 'dx', parseFloat(e.target.value) || 0)}
-                  style={{ width: '100%', boxSizing: 'border-box', background: '#1e293b', border: '1px solid #334155', color: 'white', padding: '4px 6px', borderRadius: '4px', fontSize: '0.8rem' }}
-                />
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.7rem', color: '#94a3b8' }}>dY (m)</label>
-                <input 
-                  type="number" 
-                  step="0.001"
-                  value={selectedPoint.config.dy} 
-                  onChange={(e) => onConfigChange(selectedPoint.name, 'dy', parseFloat(e.target.value) || 0)}
-                  style={{ width: '100%', boxSizing: 'border-box', background: '#1e293b', border: '1px solid #334155', color: 'white', padding: '4px 6px', borderRadius: '4px', fontSize: '0.8rem' }}
-                />
-              </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
 

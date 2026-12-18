@@ -9,6 +9,7 @@ import type { ParsedLocation, GridConfig, URModel, ApiType, MoveSequenceItem, Cu
 import { parseScript } from './lib/parser';
 import { generatePython } from './lib/generator';
 import initialScene from './scene_config.json';
+import urArmSource from '../python/ur_arm.py?raw';
 
 function App() {
   const [fileName, setFileName] = useState<string>('');
@@ -16,7 +17,7 @@ function App() {
   const [sequence, setSequence] = useState<MoveSequenceItem[]>([]);
   const [showPath, setShowPath] = useState<boolean>(true);
   const [gridConfigs, setGridConfigs] = useState<Record<string, GridConfig>>({});
-  const [targetApi, setTargetApi] = useState<ApiType>('ti_robots');
+  const [targetApi, setTargetApi] = useState<ApiType>('ur_rtde');
   const [selectedModel, setSelectedModel] = useState<URModel>('UR5');
   const [generatedCode, setGeneratedCode] = useState<string>('');
   const [isDragging, setIsDragging] = useState(false);
@@ -34,10 +35,10 @@ function App() {
 
   useEffect(() => {
     if (locations.length > 0) {
-      const code = generatePython(locations, gridConfigs, targetApi);
+      const code = generatePython(locations, gridConfigs, targetApi, fileName);
       setGeneratedCode(code);
     }
-  }, [gridConfigs, targetApi, locations]);
+  }, [gridConfigs, targetApi, locations, fileName]);
 
   // Globally prevent browser from navigating to dropped files
   useEffect(() => {
@@ -65,7 +66,7 @@ function App() {
     }
   }, [selectedLocation]);
 
-  const handleGridConfigChange = (locName: string, field: keyof GridConfig, value: number | boolean) => {
+  const handleGridConfigChange = <K extends keyof GridConfig>(locName: string, field: K, value: GridConfig[K]) => {
     setGridConfigs(prev => ({
       ...prev,
       [locName]: {
@@ -141,16 +142,20 @@ function App() {
     }
   }, []);
 
-  const downloadPython = () => {
-    const blob = new Blob([generatedCode], { type: 'text/python' });
+  const downloadText = (text: string, name: string) => {
+    const blob = new Blob([text], { type: 'text/python' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = fileName ? `${fileName.replace('.script', '')}_converted.py` : 'robot_sequence.py';
+    a.download = name;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  };
+
+  const downloadPython = () => {
+    downloadText(generatedCode, fileName ? `${fileName.replace('.script', '')}_converted.py` : 'robot_sequence.py');
   };
 
   const handleSelectLocation = (name: string | null) => {
@@ -165,7 +170,7 @@ function App() {
     const newModel: CustomModel = {
       id: Math.random().toString(36).substring(7),
       name: 'New Model',
-      url: '/easymax.glb',
+      url: `${import.meta.env.BASE_URL}easymax.glb`,
       x: 0,
       y: 0,
       z: 0,
@@ -373,24 +378,37 @@ function App() {
               </div>
             )}
 
-            <div style={{ padding: '0 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ padding: '0 16px', display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <h2 style={{ fontSize: '1.1rem' }}>Generated Python</h2>
+                <h2 style={{ fontSize: '1.1rem', whiteSpace: 'nowrap' }}>Generated Python</h2>
                 {locations.length > 0 && (
                   <select value={targetApi} onChange={(e) => setTargetApi(e.target.value as ApiType)} style={{ background: 'var(--card-bg)', color: 'var(--text-main)', border: '1px solid var(--card-border)', padding: '4px 8px', borderRadius: '4px' }}>
+                    <option value="ur_rtde">ur_rtde (public)</option>
                     <option value="ti_robots">ti_robots API</option>
                     <option value="cri">CRI API</option>
                   </select>
                 )}
               </div>
-              <button 
-                className="btn" 
-                onClick={downloadPython}
-                disabled={!generatedCode}
-                style={{ padding: '6px 12px', fontSize: '0.85rem' }}
-              >
-                <Download size={16} /> Download
-              </button>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {targetApi === 'ur_rtde' && (
+                  <button
+                    className="btn"
+                    onClick={() => downloadText(urArmSource, 'ur_arm.py')}
+                    title="The runtime the generated class imports. Keep it beside the generated file; it needs pip install ur-rtde."
+                    style={{ padding: '6px 12px', fontSize: '0.85rem', background: 'transparent', color: 'var(--text-main)', border: '1px solid var(--panel-border)', boxShadow: 'none' }}
+                  >
+                    <Download size={16} /> ur_arm.py
+                  </button>
+                )}
+                <button
+                  className="btn"
+                  onClick={downloadPython}
+                  disabled={!generatedCode}
+                  style={{ padding: '6px 12px', fontSize: '0.85rem' }}
+                >
+                  <Download size={16} /> Download
+                </button>
+              </div>
             </div>
             <div className="code-container">
               {generatedCode ? (

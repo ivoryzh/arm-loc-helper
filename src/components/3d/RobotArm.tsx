@@ -1,7 +1,24 @@
 import React, { Suspense, useEffect, useRef } from 'react';
 import { useLoader, useFrame, createPortal } from '@react-three/fiber';
+import * as THREE from 'three';
 import URDFLoader from 'urdf-loader';
 import type { URModel, ParsedLocation } from '../../types';
+
+// The UR meshes' Collada colours are dark because RViz adds each material's ambient term (0.5)
+// on top of them. three.js has no material ambient and reads the colours as sRGB, so the arm
+// rendered nearly black (a 0.42 grey tube became 0.15 linear). Add the term back, once per material.
+const AMBIENT_LIFT = 0.25;
+function liftColours(obj: THREE.Object3D) {
+  obj.traverse((o: any) => {
+    for (const m of [o.material].flat()) {
+      if (!m?.color || m.userData.lifted) continue;
+      const c = { r: 0, g: 0, b: 0 };
+      m.color.getRGB(c, THREE.SRGBColorSpace);
+      m.color.setRGB(Math.min(1, c.r + AMBIENT_LIFT), Math.min(1, c.g + AMBIENT_LIFT), Math.min(1, c.b + AMBIENT_LIFT), THREE.SRGBColorSpace);
+      m.userData.lifted = true;
+    }
+  });
+}
 
 interface RobotArmProps {
   model: URModel;
@@ -16,6 +33,12 @@ const URDFRobot: React.FC<{ modelUrl: string; position: [number, number, number]
     loader.packages = {
       ur_description: 'https://cdn.jsdelivr.net/gh/ros-industrial/universal_robot@master/ur_description'
     };
+    // Meshes arrive after the URDF itself, so their colours are fixed as each one loads.
+    loader.loadMeshCb = (path: string, manager: THREE.LoadingManager, material: THREE.Material, done: (obj: THREE.Object3D, err?: Error) => void) =>
+      loader.defaultMeshLoader(path, manager, material, (obj: THREE.Object3D, err?: Error) => {
+        if (obj) liftColours(obj);
+        done(obj, err);
+      });
   });
   
   // Ref to hold the latest joint angles from the WebSocket (avoids 125Hz React state re-renders)
