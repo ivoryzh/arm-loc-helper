@@ -37,6 +37,9 @@ Universal Robots arms come first (UR3, UR5, UR10 and their e-series), driven thr
      a hotel, a drawer): the tool is horizontal, and the arm goes in and out along the rack's axis.
      Its slots are drawn as dots, since a rack does not say what it holds.
 
+   An **instrument from a model** (the XPR Automatic balance, so far) is drawn as it is, with its
+   moving parts, and the arm goes to its named points: see *Instrument models* below.
+
    Each component also says how far the gripper **opens** there, as a percentage of its stroke (100,
    fully, by default): before a pick, and to let go on a place. On a tray of vials standing close
    together, less keeps the fingers out of the vials either side.
@@ -120,6 +123,72 @@ from arm_loc_helper.runtime import ArmController
 arm = ArmController(json.load(open("demo_deck_arm.deck.json")), host=None)
 ```
 
+## Instrument models
+
+An ordinary *Instrument* is a box to keep clear of. An instrument **from a model** is the real
+shape: a URDF with one mesh per link, copied into `public/instruments/<id>/` from
+[sdl-instrument-models](https://github.com/ivoryzh/sdl-instrument-models) (`SOURCE.md` there names
+the commit). The first is the Mettler Toledo **XPR Automatic balance** with its Q3 dosing module.
+
+- **Where it stands.** Its origin is the point on the bench under the centre of the weighing pan;
+  at turn 0° the operator's side faces +X and its right door +Y. *Show the terminal* leaves the
+  touch screen out when it stands somewhere else on your bench.
+- **Moving parts.** The two side doors (160 mm) and the dosing module (150 mm down) each have a
+  slider and two buttons in the inspector. The buttons move a part at the speed the URDF allows it
+  (50 mm/s); the slider puts it there.
+- **Named points as locations.** The model names the points a robot works at: `pan_frame` (where a
+  vial stands) and `dosing_head_mount` (where a dosing head hangs). *Make it a location for the arm*
+  adds a location that rides on that point: move or turn the instrument and it follows, and it is
+  exported like any other (`xpr_balance_pan`). A new balance comes with its pan as a location, entered
+  through the door that faces the arm. *Way in* chooses between the point's own entries:
+  - *Through the left / right door*: the side-load skill, the tool horizontal, straight in and out
+    along the door's axis at the height it grips at.
+  - *From above*: the top-down skill. On the real balance the dosing module and the draft shield's
+    top panel are over the pan, so the Checks tab warns about it and offers a door instead.
+- **Driver calls.** Each model comes with *driver bindings*: per method of the instrument's Python
+  driver, the joints it moves when the call starts and when it returns (the format,
+  `sdl-twin-binding/1`, is described in sdl-instrument-models' README). The inspector plays each
+  bound method as a button, with nothing connected: `open_door(door="LeftOuter")` slides the left
+  door open, `start_automated_dosing(…)` lowers the dosing module and brings it home.
+- **Live twin.** Run as the ivoryos-next plugin (below), the page follows the deck's own balance:
+  when IvoryOS calls `open_door`, the door here opens while the call runs. The plugin watches every
+  instrument whose class has a binding among the packaged models, and publishes the joints after
+  each call. A deck that wraps the driver in its own class names the object to watch:
+
+  ```python
+  from arm_loc_helper.next_plugin import mirror, plugin
+
+  balance = Balance(host)                 # the deck's own class, shown in IvoryOS as "balance"
+  mirror("balance", balance.quan)         # the MTXPRBalance inside it
+  ivoryos_edge.run(__name__, plugins=[plugin])
+  ```
+
+  `mirror("balance", binding="my_balance.binding.json")` gives a binding for a class that has none
+  packaged. With more than one balance on the deck, *Mirrors* in the inspector says which one an
+  instrument on the page follows.
+
+What it does not do yet, so that nobody takes the picture for more than it is:
+
+- **The way to the pan is one straight line.** A real visit goes in through the open door a little
+  high and then lowers the vial onto the pan; here the arm goes in and out at the height it grips
+  at. That needs an approach with two legs in both planners (`planner.ts` and `runtime.py`).
+- **The arm's controller does not know the doors.** Nothing stops the arm from being sent in with
+  the door closed; the Checks tab says which part must be where. Open the door with the balance's
+  own call first, and wait for it to return.
+- **The twin follows calls, it does not read the instrument.** The joints start closed and home and
+  move as the calls say. A door moved by hand, or open before the deck started, is not seen.
+- **Taken on trust in the XPR binding**, and written in its notes: that `LeftOuter` is the door on
+  the operator's left (the model's `left_door_joint`), that `set_door_position` is a percentage,
+  and that a dosing call lowers the module all the way and homes it when it returns (the driver does
+  not report the module's height). None is confirmed on a real balance yet.
+- **The dosing head and the powder are not drawn**, and there are no collision checks against the
+  model: it is there to be seen and to be programmed against.
+
+Another instrument: copy its `urdf/`, `meshes/` and `bindings/` into `public/instruments/<id>/` with
+a `SOURCE.md`, add an entry to `INSTRUMENTS` in `src/lib/instruments.ts` (joints, named points and
+their ways in, the envelope), and give its mesh materials colours in `InstrumentBody.tsx`.
+`tests/instruments.test.ts` shows how the XPR's entry is checked against its files.
+
 ## Run it
 
 **On the web**: the Vercel deployment. Nothing to install; decks stay in your browser and
@@ -133,7 +202,9 @@ python -m arm_loc_helper            # opens http://127.0.0.1:8765
 ```
 
 **In ivoryos-next**, as a tab: `pip install "arm-loc-helper[edge]"`, then
-`ivoryos_edge.run(__name__, plugins=[arm_loc_helper.next_plugin.plugin])`.
+`ivoryos_edge.run(__name__, plugins=[arm_loc_helper.next_plugin.plugin])`. There it is also a live
+twin of the deck's instruments (see *Instrument models*); `GET /plugins/arm_loc_helper/api/twin`
+says which instruments it mirrors and where their parts are.
 
 ## Develop
 
@@ -145,7 +216,9 @@ npm test             # kinematics against every URDF, the deck model, checks, pa
 npm run build        # into arm_loc_helper/static (commit it); dist/ on Vercel
 
 uv venv && uv pip install -e ".[test]"
-.venv/bin/python -m pytest     # the runtime: routing, refusals, ur_rtde and Robotiq against fakes
+.venv/bin/python -m pytest     # the runtime: routing, refusals, ur_rtde and Robotiq against fakes;
+                               # the twin: bindings, the state kept from calls. With ivoryos_edge
+                               # installed, also the plugin: a deck instrument mirrored over its websocket
 ```
 
 | Where | What |
@@ -158,6 +231,11 @@ uv venv && uv pip install -e ".[test]"
 | `src/lib/motion.ts` | Plans turned into joint trajectories, with reach and wrist-flip detection |
 | `src/lib/generator.ts`, `runtimeDeck.ts` | The exported Python file and the deck data in it |
 | `src/lib/parser.ts`, `teach.ts` | `.script` waypoints, and turning them into components and safe points |
+| `src/lib/instruments.ts` | Instrument models (joints, named points, ways in) and how a driver binding is read |
+| `src/lib/twin.ts`, `live.ts` | Where each instrument's moving parts are on screen; playing a call; following the plugin |
+| `arm_loc_helper/twin.py` | The same reading of a binding in Python (a test compares the two), and the state the plugin publishes |
+| `arm_loc_helper/next_plugin.py` | The ivoryos-next plugin: the page, and the live twin (`observe` + `publish`) |
+| `public/instruments/` | The copied models: URDF, meshes, bindings, and where they came from |
 | `src/components/` | The 3D scene (react-three-fiber) and the panels |
 
 The URDFs are ros-industrial's; the meshes load from jsDelivr, so the repository holds only the text

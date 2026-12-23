@@ -29,18 +29,41 @@ IvoryOS also picks up as an instrument.
    `python -m arm_loc_helper`. Use `${import.meta.env.BASE_URL}x` (see `RobotArm.tsx`).
 6. **The exported class's public surface is what IvoryOS shows.** Keep helpers `_private`;
    location and safe-point parameters are `Literal[...]` so they become dropdowns.
+7. **A driver binding is read the same way on both sides.** `bindingTargets` in
+   `src/lib/instruments.ts` (the inspector's buttons) and `targets` in `arm_loc_helper/twin.py` (the
+   live twin) turn a call into joint targets identically; `tests/instruments.test.ts` runs both on the
+   same calls. The binding format (`sdl-twin-binding/1`) belongs to sdl-instrument-models: do not
+   extend it here.
+8. **The model table repeats the copied files.** `INSTRUMENTS` in `instruments.ts` holds each model's
+   joint limits, named points and envelope so that deck geometry needs nothing loaded; the test checks
+   them against `public/instruments/<id>/`. Never edit the copied files: change them in
+   sdl-instrument-models and copy again (`SOURCE.md` names the commit).
 
 ## Layout
 
 - `arm_loc_helper/`: the Python package. `runtime.py` (ArmController, SimDriver, URDriver,
   RobotiqGripper, DigitalOutputGripper), `next_plugin.py` (ivoryos-edge Plugin, `placement="tab"`),
   `__main__.py` (serves `static/`), `static/` (the built page: `npm run build`, committed).
-- `src/lib/`: everything that is not drawing. `deck.ts` (model + geometry), `planner.ts`,
+- `arm_loc_helper/twin.py` (stdlib only, like the runtime): reads the models in `static/instruments/`,
+  a call's joint targets, the state kept per mirrored instrument, and `keyworded` (why: `Plugin.observe`
+  reports keyword arguments only). `next_plugin.py` wires it up: `on_start` finds each deck instrument's
+  binding by class, `observe(..., starts=True)` on the bound methods, `publish` the whole state (the
+  page gets only the last message when it connects), `GET api/twin`, and `mirror()` for a wrapped driver.
+- `src/lib/`: everything that is not drawing. `instruments.ts` (instrument models and bindings),
+  `twin.ts` (the moving parts' view: a ref in the store, like the arm's, never React state), `live.ts`
+  (the plugin's websocket, relative to the page). `deck.ts` (model + geometry), `planner.ts`,
   `motion.ts`, `checks.ts`, `kinematics.ts` + `robots.ts`, `tools.ts` (end effectors and mount presets:
   drawing only, the TCP is the truth), `runtimeDeck.ts` (export format),
   `generator.ts`, `parser.ts`, `teach.ts`, `storage.ts`, `demo.ts`.
 - `src/components/3d/`: the scene; `src/components/ui/`: the panels; `src/state.tsx`: the store
   (undo/redo, selection, and the per-frame `arm` ref the scene reads, kept out of React state).
+- An instrument from a model is `kind: 'instrument'` with `model`; it has no slots. A place the arm goes
+  to on it is a station or one-slot side rack with `anchor: {to, frame, yaw}`: `resolveAnchors` (run by
+  the store on every change, by `normalizeProject` and by `demoProject`) keeps its x, y, z and yaw on
+  the model's named point, so the planner, the export and the checks see an ordinary location.
+  `normalizeProject` rebuilds components field by field: a new field must be added there or it is lost
+  on load.
+- `public/instruments/<id>/`: a copied instrument model (URDF, one OBJ per link, bindings, `SOURCE.md`).
 - `public/*.urdf`: ros-industrial URDFs; `scripts/make_e_series_urdf.py` derives UR5e/UR10e from
   UR3e. `public/robotiq_*.urdf`, `public/onrobot_rg*.urdf`: the grippers (root on the flange, z out, fingers opening along x;
   the driving joint and its open/closed values are in `tools.ts`). The RG2 and RG6 URDFs also have `mount_joint`: the body is the fixed part and the bracket turns against it, because a tool is drawn back from its fingertips (`ToolTilt` in `tools.ts`). `public/hande_pin_finger_*.stl`: the
@@ -56,5 +79,6 @@ npx oxlint src
 uv venv && uv pip install -e ".[test]" && .venv/bin/python -m pytest
 ```
 
-`tests/test_plugin.py` also checks the page under ivoryos-next when `ivoryos_edge` is installed
-(e.g. with the `.venv` of a sibling checkout that has it).
+`tests/test_plugin.py` and the plugin test in `tests/test_twin.py` run under ivoryos-next only when
+`ivoryos_edge` is installed (e.g. `PYTHONPATH=. <sibling checkout>/.venv/bin/python -m pytest tests`);
+both need the built page (`npm run build`), which is where the plugin reads the models from.
