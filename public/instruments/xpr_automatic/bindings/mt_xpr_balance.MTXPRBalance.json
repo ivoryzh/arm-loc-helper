@@ -1,0 +1,42 @@
+{
+  "format": "sdl-twin-binding/1",
+  "instrument": "xpr_automatic",
+  "urdf": "urdf/xpr_automatic.urdf",
+  "driver": {
+    "pip_name": "mt_xpr_balance",
+    "module": "mt_xpr_balance.mt_xpr_balance",
+    "class": "MTXPRBalance",
+    "hub_module_id": 26
+  },
+  "notes": [
+    "Left and right are the operator's, facing the balance: LeftOuter is the model's left_door_joint. Not yet confirmed on a real balance.",
+    "set_door_position is taken to be a percentage, 0 (closed) to 100 (open). Not yet confirmed against the driver.",
+    "The driver does not report the dosing module's height. A dosing call lowers the module to its lowest position when the call starts and homes it when the call ends; the powder itself is not animated."
+  ],
+  "methods": {
+    "open_door": {
+      "on_start": [
+        { "joint": { "arg": "door", "values": { "LeftOuter": "left_door_joint", "RightOuter": "right_door_joint" } }, "to": "upper" }
+      ]
+    },
+    "close_door": {
+      "on_start": [
+        { "joint": { "arg": "door", "values": { "LeftOuter": "left_door_joint", "RightOuter": "right_door_joint" } }, "to": "lower" }
+      ]
+    },
+    "set_door_position": {
+      "on_start": [
+        { "joint": { "arg": "door", "values": { "LeftOuter": "left_door_joint", "RightOuter": "right_door_joint" } },
+          "to": { "arg": "position", "scale": 0.0016 } }
+      ]
+    },
+    "start_automated_dosing": {
+      "on_start": [ { "joint": "dosing_module_joint", "to": "upper" } ],
+      "on_end":   [ { "joint": "dosing_module_joint", "to": "lower" } ]
+    },
+    "smart_automated_dosing": {
+      "on_start": [ { "joint": "dosing_module_joint", "to": "upper" } ],
+      "on_end":   [ { "joint": "dosing_module_joint", "to": "lower" } ]
+    }
+  }
+}
