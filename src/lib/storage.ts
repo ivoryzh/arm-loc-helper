@@ -1,5 +1,6 @@
 // Saving and opening decks: a project file (JSON), the browser's own copy between visits, downloads.
-import { CATALOG, DEFAULT_GRIPPER, DEFAULT_MOTION, emptyProject, slug, type DeckComponent, type Project, type SafePointDef, type Waypoint } from './deck';
+import { CATALOG, DEFAULT_GRIPPER, DEFAULT_MOTION, emptyProject, resolveAnchors, slug, type DeckComponent, type Project, type SafePointDef, type Waypoint } from './deck';
+import { INSTRUMENTS } from './instruments';
 import type { Joints } from './kinematics';
 import { ROBOTS, type RobotModelId } from './robots';
 import { TOOLS, type ToolId } from './tools';
@@ -18,8 +19,9 @@ export function normalizeProject(raw: unknown): Project {
   const base = emptyProject();
   const robot = obj(r.robot);
   const model = (Object.keys(ROBOTS).includes(robot.model as string) ? robot.model : base.robot.model) as RobotModelId;
-  const kinds = ['tray', 'station', 'side_rack', 'block'];
+  const kinds = ['tray', 'station', 'side_rack', 'block', 'instrument'];
   const usedIds = new Set<string>();
+  const renamed = new Map<string, string>(); // a component's id in the file -> its id here
   const unique = (id: string) => { let s = id, i = 2; while (usedIds.has(s)) s = `${id}_${i++}`; usedIds.add(s); return s; };
 
   const safePoints: SafePointDef[] = (Array.isArray(r.safePoints) ? r.safePoints : []).map((x) => {
@@ -31,10 +33,15 @@ export function normalizeProject(raw: unknown): Project {
   });
   const components: DeckComponent[] = (Array.isArray(r.components) ? r.components : []).map((x) => {
     const c = obj(x);
-    const kind = (kinds.includes(c.kind as string) ? c.kind : 'station') as DeckComponent['kind'];
-    const entry = CATALOG.find((e) => e.make().kind === kind)!;
+    let kind = (kinds.includes(c.kind as string) ? c.kind : 'station') as DeckComponent['kind'];
+    // an instrument whose model this build does not have is still something to keep clear of: a box
+    const model = kind === 'instrument' ? INSTRUMENTS[c.model as string] : undefined;
+    if (kind === 'instrument' && !model) kind = 'block';
+    const entry = CATALOG.find((e) => (model ? e.key === model.id : e.make().kind === kind))!;
     const d = entry.make();
     const id = unique(slug(str(c.id, d.label)));
+    renamed.set(str(c.id, ''), id);
+    const anchor = obj(c.anchor);
     return {
       ...d, id, kind, label: str(c.label, id),
       x: num(c.x, 0.3), y: num(c.y, 0.3), z: num(c.z, d.z), yaw: num(c.yaw, 0),
@@ -45,7 +52,22 @@ export function normalizeProject(raw: unknown): Project {
       taughtFrom: typeof c.taughtFrom === 'string' ? c.taughtFrom : undefined, color: str(c.color, d.color),
       openTo: Math.max(0, Math.min(100, num(c.openTo, 100))),
       filled: typeof c.filled === 'boolean' ? c.filled : d.filled,
+      ...(model ? {
+        model: model.id,
+        hide: Array.isArray(c.hide) ? c.hide.filter((l): l is string => model.optional.some((o) => o.link === l)) : undefined,
+        twin: typeof c.twin === 'string' && c.twin ? c.twin : undefined,
+      } : {}),
+      // checked against the deck below, once every component has its id
+      ...((kind === 'station' || kind === 'side_rack') && typeof anchor.to === 'string' && typeof anchor.frame === 'string'
+        ? { anchor: { to: anchor.to, frame: anchor.frame, yaw: num(anchor.yaw, 0) } } : {}),
     };
+  }).map((c, _, all): DeckComponent => {
+    if (!c.anchor) return c;
+    const to = renamed.get(c.anchor.to) ?? c.anchor.to;
+    const host = all.find((h) => h.id === to && h.kind === 'instrument');
+    const known = host && INSTRUMENTS[host.model!].frames.some((f) => f.name === c.anchor!.frame);
+    const { anchor, ...free } = c;
+    return known ? { ...c, anchor: { ...anchor, to }, rows: 1, cols: 1 } : free; // its instrument is gone: an ordinary location
   });
   const waypoints: Waypoint[] = (Array.isArray(r.waypoints) ? r.waypoints : []).map((x) => {
     const w = obj(x);
@@ -55,7 +77,7 @@ export function normalizeProject(raw: unknown): Project {
   const m = obj(r.motion);
   const name = str(r.name, base.name);
   const script = obj(r.script);
-  return {
+  return resolveAnchors({
     version: 1,
     name,
     className: /^[A-Za-z_][A-Za-z0-9_]*$/.test(r.className as string) ? (r.className as string) : base.className,
@@ -77,7 +99,7 @@ export function normalizeProject(raw: unknown): Project {
       fileName: str(script.fileName, ''), tcp: nums(script.tcp, 6),
       sequence: (Array.isArray(script.sequence) ? script.sequence : []).map((s) => obj(s)).map((s) => ({ move: str(s.move, 'movej'), target: str(s.target, '') })),
     } : undefined,
-  };
+  });
 }
 
 export function loadSaved(): Project | null {

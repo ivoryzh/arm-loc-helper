@@ -119,9 +119,10 @@ function Content({ project, home, mode, snap, showLabels, showPath, dark, itemsV
     select(sel);
   };
   const key = selection ? `${selection.type}:${selection.id}` : '';
-  const target = selection && selection.type !== 'waypoint' ? refs.current.get(key) : undefined;
   const selectedComponent = selection?.type === 'component' ? project.components.find((c) => c.id === selection.id) : undefined;
-  const isBlock = selectedComponent?.kind === 'block';
+  // a location on an instrument is where the instrument's named point is: nothing to drag
+  const target = selection && selection.type !== 'waypoint' && !selectedComponent?.anchor ? refs.current.get(key) : undefined;
+  const isBlock = selectedComponent?.kind === 'block' || selectedComponent?.kind === 'instrument'; // stands on the bench
   const canRotate = selection?.type === 'component';
 
   const onObjectChange = () => {
@@ -134,7 +135,7 @@ function Content({ project, home, mode, snap, showLabels, showPath, dark, itemsV
       update((pr) => ({
         ...pr,
         components: pr.components.map((c) => (c.id === selection.id
-          ? { ...c, x: r6(p.x), y: r6(p.y), z: c.kind === 'block' ? c.z : r6(p.z), yaw: Math.round(yaw * 1000) / 1000 }
+          ? { ...c, x: r6(p.x), y: r6(p.y), z: c.kind === 'block' || c.kind === 'instrument' ? c.z : r6(p.z), yaw: Math.round(yaw * 1000) / 1000 }
           : c)),
       }), undefined, false);
     } else {

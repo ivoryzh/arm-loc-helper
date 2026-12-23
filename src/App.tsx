@@ -8,7 +8,10 @@ import { DRAG_TYPE, Library } from './components/ui/Library';
 import { MotionPanel } from './components/ui/MotionPanel';
 import { Toggle } from './components/ui/fields';
 import { checkProject } from './lib/checks';
-import { CATALOG, emptyProject, makeComponent, makeSafePoint, slotMatrix, type Project } from './lib/deck';
+import { CATALOG, emptyProject, entryFacingRobot, makeAnchored, makeComponent, makeSafePoint, removeComponent, slotCount, slotMatrix, type Project } from './lib/deck';
+import { modelOf } from './lib/instruments';
+import { connectLive } from './lib/live';
+import { applyLive, notify } from './lib/twin';
 import { demoProject } from './lib/demo';
 import { nearest, ik, elbowUp, type Joints } from './lib/kinematics';
 import { parseScript } from './lib/parser';
@@ -30,7 +33,7 @@ function initialDark(): boolean {
 }
 
 function Editor() {
-  const { project, selection, update, replace, select, undo, redo, canUndo, canRedo, arm } = useStore();
+  const { project, selection, update, replace, select, undo, redo, canUndo, canRedo, arm, twin } = useStore();
   const [tab, setTab] = useState<Tab>('inspect');
   const [mode, setMode] = useState<GizmoMode>('translate');
   const [snap, setSnap] = useState(true);
@@ -76,8 +79,8 @@ function Editor() {
     };
     if (selection?.type === 'component') {
       const c = project.components.find((x) => x.id === selection.id);
-      if (c && c.kind !== 'block') {
-        target = solve(slotMatrix(c, Math.min(previewSlot, c.rows * c.cols - 1), project));
+      if (c && slotCount(c) > 0) {
+        target = solve(slotMatrix(c, Math.min(previewSlot, slotCount(c) - 1), project));
         open = c.openTo;
       }
     } else if (selection?.type === 'safe') {
@@ -93,6 +96,23 @@ function Editor() {
 
   useEffect(() => setPreviewSlot(0), [selection?.id]);
 
+  // the live twin: inside IvoryOS Next, the deck's own instruments move the ones drawn here
+  const latest = useRef(project);
+  latest.current = project;
+  useEffect(() => connectLive(
+    (state, first) => applyLive(twin.current, latest.current, state, first),
+    (status) => {
+      twin.current.live.status = status;
+      notify(twin.current);
+    },
+  ), [twin]);
+  // an instrument added, or told which one it mirrors, takes up the state already here
+  const mirrors = project.components.filter((c) => c.kind === 'instrument').map((c) => `${c.id}=${c.twin ?? ''}`).join(' ');
+  useEffect(() => {
+    const state = twin.current.live.state;
+    if (state) applyLive(twin.current, latest.current, state, true);
+  }, [mirrors, twin]);
+
   const add = useCallback((key: string, at?: [number, number]) => {
     const reach = ROBOTS[project.robot.model].reach;
     const [x, y] = at ?? [0.05 * (project.components.length % 5), reach * 0.55];
@@ -104,7 +124,11 @@ function Editor() {
       const entry = CATALOG.find((e) => e.key === key);
       if (!entry) return;
       const c = makeComponent(entry, project, x, y);
-      update((p) => ({ ...p, components: [...p.components, c] }));
+      // an instrument comes with its first named point (a balance: its pan) as a location for the arm
+      const frame = c.kind === 'instrument' ? modelOf(c.model)?.frames[0] : undefined;
+      const with_ = { ...project, components: [...project.components, c] };
+      const point = frame ? makeAnchored(with_, c, frame, entryFacingRobot(c, frame)) : null;
+      update((p) => ({ ...p, components: [...p.components, c, ...(point ? [point] : [])] }));
       select({ type: 'component', id: c.id });
     }
     setTab('inspect');
@@ -143,7 +167,7 @@ function Editor() {
       if (e.key === 'g' || e.key === 'w') setMode('translate');
       if (e.key === 'r' || e.key === 'e') setMode('rotate');
       if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
-        if (selection.type === 'component') update((p) => ({ ...p, components: p.components.filter((c) => c.id !== selection.id) }));
+        if (selection.type === 'component') update((p) => removeComponent(p, selection.id));
         if (selection.type === 'waypoint') update((p) => ({ ...p, waypoints: p.waypoints.filter((w) => w.name !== selection.id) }));
       }
     };

@@ -2,10 +2,11 @@
 // scene reads every frame (kept out of React state so animation does not re-render the page).
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode, type RefObject } from 'react';
 import { demoProject } from './lib/demo';
-import type { Project } from './lib/deck';
+import { resolveAnchors, type Project } from './lib/deck';
 import type { Joints } from './lib/kinematics';
 import type { Trajectory } from './lib/motion';
 import { loadSaved, saveLocal } from './lib/storage';
+import { newTwinView, type TwinView } from './lib/twin';
 
 export type Selection = { type: 'component' | 'safe' | 'waypoint'; id: string } | null;
 
@@ -38,7 +39,7 @@ function selectionExists(p: Project, s: Selection): Selection {
 function reducer(state: State, a: Action): State {
   switch (a.type) {
     case 'update': {
-      const next = a.fn(state.project);
+      const next = resolveAnchors(a.fn(state.project)); // locations on an instrument follow it
       if (next === state.project) return state;
       const now = Date.now();
       // typing into one field, or one drag, is one undo step
@@ -54,7 +55,7 @@ function reducer(state: State, a: Action): State {
       };
     }
     case 'replace':
-      return { ...state, project: a.project, past: [...state.past.slice(-LIMIT), state.project], future: [], selection: null, lastKey: null };
+      return { ...state, project: resolveAnchors(a.project), past: [...state.past.slice(-LIMIT), state.project], future: [], selection: null, lastKey: null };
     case 'checkpoint':
       return { ...state, past: [...state.past.slice(-LIMIT), state.project], future: [], lastKey: null };
     case 'undo': {
@@ -110,6 +111,7 @@ interface Store {
   redo: () => void;
   select: (s: Selection) => void;
   arm: RefObject<ArmView>;
+  twin: RefObject<TwinView>;   // the instruments' moving parts (lib/twin.ts), read every frame like the arm
 }
 
 // One context for the life of the page: when a hot reload runs this module again, the provider that
@@ -120,9 +122,12 @@ if (hot) hot.data.ctx = Ctx;
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, null, () => ({
-    project: loadSaved() ?? demoProject(), past: [], future: [], selection: null, lastKey: null, lastAt: 0,
+    project: resolveAnchors(loadSaved() ?? demoProject()), past: [], future: [], selection: null, lastKey: null, lastAt: 0,
   }));
   const arm = useRef<ArmView>({ target: null, q: null, grip: 1, carrying: null, closingOn: null, occupancy: new Map(), playing: false, player: null });
+
+  const twin = useRef<TwinView>(null as unknown as TwinView);
+  twin.current ??= newTwinView();
 
   useEffect(() => {
     const t = setTimeout(() => saveLocal(state.project), 300);
@@ -141,6 +146,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     redo: () => dispatch({ type: 'redo' }),
     select: (selection) => dispatch({ type: 'select', selection }),
     arm,
+    twin,
   }), [state]);
 
   return <Ctx.Provider value={store}>{children}</Ctx.Provider>;

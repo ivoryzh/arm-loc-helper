@@ -2,9 +2,12 @@
 import { Copy, Crosshair, House, Link2, Trash2, Wand2 } from 'lucide-react';
 import { componentReach } from '../../lib/checks';
 import {
-  SKILL_LABEL, allIds, className, linksOf, nearestSafePoint, skillOf, slotCount, slug, tiltFromSkill, uniqueId,
+  SKILL_LABEL, allIds, anchorOf, className, entryOf, linksOf, nearestSafePoint, removeComponent, skillOf, slotCount, slug, tiltFromSkill, uniqueId, withEntry,
   type DeckComponent, type GripperType, type Project, type SafePointDef,
 } from '../../lib/deck';
+import { modelOf } from '../../lib/instruments';
+import { setTargets } from '../../lib/twin';
+import { InstrumentInspector } from './InstrumentPanel';
 import { ROBOTS, ROBOT_IDS, type RobotModelId } from '../../lib/robots';
 import { MOUNT_FINGER_AXIS, TOOLS, TOOL_IDS, mountLabel, mountOf, mountTcp, type MountId, type ToolId } from '../../lib/tools';
 import { anchorTo, componentFromWaypoint, safePointFromWaypoint, waypointMatrix } from '../../lib/teach';
@@ -20,6 +23,7 @@ export function Inspector({ previewSlot, setPreviewSlot }: { previewSlot: number
   const { project, selection } = useStore();
   if (selection?.type === 'component') {
     const c = project.components.find((x) => x.id === selection.id);
+    if (c?.kind === 'instrument' && modelOf(c.model)) return <InstrumentInspector key={c.id} c={c} />;
     if (c) return <ComponentInspector c={c} previewSlot={previewSlot} setPreviewSlot={setPreviewSlot} />;
   }
   if (selection?.type === 'safe') {
@@ -34,10 +38,14 @@ export function Inspector({ previewSlot, setPreviewSlot }: { previewSlot: number
 }
 
 /** Rename an id, keeping it a unique Python name and every reference to it. */
-function renameId(p: Project, kind: 'component' | 'safe', from: string, wanted: string): Project {
+// eslint-disable-next-line react-refresh/only-export-components
+export function renameId(p: Project, kind: 'component' | 'safe', from: string, wanted: string): Project {
   const id = uniqueId(slug(wanted), allIds(p).filter((x) => x !== from));
   if (id === from) return p;
-  if (kind === 'component') return { ...p, components: p.components.map((c) => (c.id === from ? { ...c, id } : c)) };
+  if (kind === 'component') {
+    // the locations on an instrument keep riding on it
+    return { ...p, components: p.components.map((c) => (c.id === from ? { ...c, id } : c.anchor?.to === from ? { ...c, anchor: { ...c.anchor, to: id } } : c)) };
+  }
   return {
     ...p,
     home: p.home === from ? id : p.home,
@@ -47,9 +55,12 @@ function renameId(p: Project, kind: 'component' | 'safe', from: string, wanted: 
 }
 
 function ComponentInspector({ c, previewSlot, setPreviewSlot }: { c: DeckComponent; previewSlot: number; setPreviewSlot: (n: number) => void }) {
-  const { project, update, select } = useStore();
+  const { project, update, select, twin } = useStore();
   const set = (change: Partial<DeckComponent>, key?: string) =>
     update((p) => ({ ...p, components: p.components.map((x) => (x.id === c.id ? { ...x, ...change } : x)) }), key ? `${c.id}.${key}` : undefined);
+  const anchored = anchorOf(c, project); // a location on an instrument: its position is the instrument's named point
+  const entry = anchored ? entryOf(c, anchored.frame) : undefined;
+  const hostModel = anchored ? modelOf(anchored.host.model) : undefined;
   const skill = skillOf(c);
   const n = slotCount(c);
   const reach = skill ? componentReach(project, c) : null;
@@ -59,7 +70,7 @@ function ComponentInspector({ c, previewSlot, setPreviewSlot }: { c: DeckCompone
 
   return (
     <div className="inspector">
-      <Section title={c.label} aside={<span className="chip">{c.kind.replace('_', ' ')}</span>}>
+      <Section title={c.label} aside={<span className="chip">{anchored ? 'instrument point' : c.kind.replace('_', ' ')}</span>}>
         <TextField label="Name" value={c.label} onChange={(v) => set({ label: v }, 'label')} />
         <TextField label="Python name" mono value={c.id} onCommit={(v) => {
           update((p) => renameId(p, 'component', c.id, v));
@@ -68,7 +79,35 @@ function ComponentInspector({ c, previewSlot, setPreviewSlot }: { c: DeckCompone
         {skill && <p className="muted small">{SKILL_LABEL[skill]}.</p>}
       </Section>
 
-      <Section title={c.kind === 'block' ? 'Footprint centre' : 'Slot 0 grip point'}>
+      {anchored && hostModel && (
+        <Section title="On an instrument">
+          <p className="small">Rides on <button className="link" onClick={() => select({ type: 'component', id: anchored.host.id })}>{anchored.host.label}</button>, at its {anchored.frame.label.toLowerCase()} (<code>{anchored.frame.name}</code>): move the instrument and this moves with it.</p>
+          <SelectField label="Way in" value={entry?.key ?? ''} onChange={(key) => {
+            const e = anchored.frame.entries.find((x) => x.key === key);
+            if (e) update((p) => ({ ...p, components: p.components.map((x) => (x.id === c.id ? withEntry(x, e) : x)) }));
+          }} options={[...(entry ? [] : [{ value: '', label: 'My own' }]), ...anchored.frame.entries.map((e) => ({ value: e.key, label: e.label }))]} />
+          {entry?.blocked && <p className="small bad">Not a way in on the real instrument: {entry.blocked}. Here for comparison only.</p>}
+          {entry?.needs && Object.entries(entry.needs).map(([joint, end]) => {
+            const j = hostModel.joints.find((x) => x.name === joint);
+            if (!j) return null;
+            const word = j.ends[end === 'lower' ? 0 : 1];
+            return (
+              <p key={joint} className="small">Needs the {j.label.toLowerCase()} {word}.{' '}
+                <button className="link" onClick={() => setTargets(twin.current, anchored.host.id, hostModel, { [joint]: j[end] })}>Show it {word}</button>
+              </p>
+            );
+          })}
+          {skill === 'side_load' && <p className="muted small">The arm goes straight in and out at the height it grips at: there is no lowering onto the point at the end. Its controller does not know the instrument's moving parts: make the instrument's own call first, and wait for it to return.</p>}
+          <Row>
+            <NumberField label="Grip height" value={c.gripHeight} min={0} onChange={(v) => set({ gripHeight: v }, 'gripHeight')} {...MM}
+              title="How far above the point the gripper holds what stands there" />
+            <NumberField label={skill === 'side_load' ? 'Tool roll' : 'Tool yaw'} value={c.toolYaw} onChange={(v) => set({ toolYaw: v }, 'toolYaw')} {...DEG}
+              title="The gripper's turn about its own axis, relative to the way in" />
+          </Row>
+        </Section>
+      )}
+
+      {!anchored && <Section title={c.kind === 'block' ? 'Footprint centre' : 'Slot 0 grip point'}>
         <Row>
           <NumberField label="X" value={c.x} onChange={(v) => set({ x: v }, 'x')} {...MM} />
           <NumberField label="Y" value={c.y} onChange={(v) => set({ y: v }, 'y')} {...MM} />
@@ -80,9 +119,9 @@ function ComponentInspector({ c, previewSlot, setPreviewSlot }: { c: DeckCompone
           {skill && <NumberField label={skill === 'side_load' ? 'Tool roll' : 'Tool yaw'} value={c.toolYaw} onChange={(v) => set({ toolYaw: v }, 'toolYaw')} {...DEG}
             title="The gripper's turn about its own axis, relative to the component" />}
         </Row>
-      </Section>
+      </Section>}
 
-      {(c.kind === 'tray' || c.kind === 'side_rack') && (
+      {(c.kind === 'tray' || c.kind === 'side_rack') && !anchored && (
         <Section title="Slots">
           <Row>
             <NumberField label="Rows" value={c.rows} integer min={1} max={64} onChange={(v) => set({ rows: v }, 'rows')} />
@@ -100,7 +139,7 @@ function ComponentInspector({ c, previewSlot, setPreviewSlot }: { c: DeckCompone
         <Section title="Approach">
           <Row>
             <NumberField label={skill === 'top_down' ? 'Above the slot' : 'Out along the axis'} value={c.approach} min={0} onChange={(v) => set({ approach: v }, 'approach')} {...MM} />
-            {c.kind !== 'side_rack' && <NumberField label="Grip depth" value={c.gripHeight} min={0} onChange={(v) => set({ gripHeight: v }, 'gripHeight')} {...MM}
+            {c.kind !== 'side_rack' && !anchored && <NumberField label="Grip depth" value={c.gripHeight} min={0} onChange={(v) => set({ gripHeight: v }, 'gripHeight')} {...MM}
               title="How far below the grip point the item stands on the body (draws the body)" />}
           </Row>
           <NumberField label="Opens to" value={c.openTo} integer min={0} max={100} unit="%" onChange={(v) => set({ openTo: v }, 'openTo')}
@@ -120,7 +159,7 @@ function ComponentInspector({ c, previewSlot, setPreviewSlot }: { c: DeckCompone
           ) : (
             <p className="muted small">{skill === 'top_down' ? 'Tool straight down, turned with the component.' : 'Tool horizontal, along the insertion axis (the component\'s +X).'}</p>
           )}
-          {poseWaypoints.length > 0 && (
+          {poseWaypoints.length > 0 && !anchored && (
             <SelectField label="Put slot 0 on a waypoint" value={'' as string} onChange={(name) => {
               const w = project.waypoints.find((x) => x.name === name);
               if (w) update((p) => ({ ...p, components: p.components.map((x) => (x.id === c.id ? anchorTo(x, w, p) : x)) }));
@@ -129,7 +168,13 @@ function ComponentInspector({ c, previewSlot, setPreviewSlot }: { c: DeckCompone
         </Section>
       )}
 
-      <Section title="Body">
+      {anchored && skill && (
+        <Section title="Item">
+          <Toggle label="Slot starts full" checked={c.filled} onChange={(v) => set({ filled: v })} hint="For the motion preview: whether there is something to pick up" />
+        </Section>
+      )}
+
+      {!anchored && <Section title="Body">
         <Row>
           <NumberField label={c.kind === 'side_rack' ? 'Depth' : 'Width (X)'} value={c.size[0]} min={0.005} onChange={(v) => set({ size: [v, c.size[1], c.size[2]] }, 'size0')} {...MM} />
           <NumberField label={c.kind === 'side_rack' ? 'Width' : 'Depth (Y)'} value={c.size[1]} min={0.005} onChange={(v) => set({ size: [c.size[0], v, c.size[2]] }, 'size1')} {...MM} />
@@ -139,7 +184,7 @@ function ComponentInspector({ c, previewSlot, setPreviewSlot }: { c: DeckCompone
           <label className="field"><span className="field-label">Colour</span><input type="color" value={c.color} onChange={(e) => set({ color: e.target.value }, 'color')} /></label>
           {skill && <Toggle label="Slots start full" checked={c.filled} onChange={(v) => set({ filled: v })} hint="For the motion preview: whether there is something to pick up" />}
         </Row>
-      </Section>
+      </Section>}
 
       {skill && (
         <Section title="Reach" aside={<span className={`chip ${reachable === n ? 'ok' : 'bad'}`}>{reachable}/{n}</span>}>
@@ -151,10 +196,11 @@ function ComponentInspector({ c, previewSlot, setPreviewSlot }: { c: DeckCompone
       <div className="actions">
         <button className="btn" onClick={() => {
           const id = uniqueId(c.id, allIds(project));
-          update((p) => ({ ...p, components: [...p.components, { ...c, id, label: `${c.label} copy`, x: c.x + 0.05, y: c.y + 0.05, taught: undefined, taughtFrom: undefined }] }));
+          // a copy of a location on an instrument is an ordinary one, beside it
+          update((p) => ({ ...p, components: [...p.components, { ...c, id, label: `${c.label} copy`, x: c.x + 0.05, y: c.y + 0.05, taught: undefined, taughtFrom: undefined, anchor: undefined }] }));
           select({ type: 'component', id });
         }}><Copy size={14} /> Duplicate</button>
-        <button className="btn danger" onClick={() => update((p) => ({ ...p, components: p.components.filter((x) => x.id !== c.id) }))}><Trash2 size={14} /> Delete</button>
+        <button className="btn danger" onClick={() => update((p) => removeComponent(p, c.id))}><Trash2 size={14} /> Delete</button>
       </div>
     </div>
   );

@@ -9,20 +9,33 @@
 //   side_load the tool points horizontally along the component's insertion axis (+x of the
 //             component); approach straight back out along it (a slide or plate rack with rails
 //             parallel to the bench, an incubator hotel, a drawer)
+//
+// An instrument is drawn from a model (instruments.ts) standing at x, y, z, and has no slots of its
+// own. The places the arm goes to on it are components too: a station or a one-slot side rack with
+// an `anchor`, which rides on one of the model's named points (resolveAnchors keeps its x, y, z and
+// yaw there), so one instrument can offer several named locations, each with its own way in.
 import { chain, fromAxisAngle, invertRigid, multiply, rotY, rotZ, toAxisAngle, translate, type Mat4, type Vec3 } from './mat4';
 import type { Joints } from './kinematics';
 import type { RobotModelId } from './robots';
+import { INSTRUMENTS, modelOf, type FrameEntry, type ModelFrame } from './instruments';
 import { TOOLS, gripFrame, mountTcp, type ToolId } from './tools';
 
-export type ComponentKind = 'tray' | 'station' | 'side_rack' | 'block';
+export type ComponentKind = 'tray' | 'station' | 'side_rack' | 'block' | 'instrument';
 export type Skill = 'top_down' | 'side_load';
 export type GripperType = 'robotiq' | 'digital_out' | 'none';
+
+/** A location that rides on an instrument's named point. */
+export interface Anchor {
+  to: string;                // the instrument component's id
+  frame: string;             // the model's named point (a link of its URDF)
+  yaw: number;               // the location's turn about z, relative to the instrument
+}
 
 export interface DeckComponent {
   id: string;                // a Python identifier, unique on the deck
   label: string;
   kind: ComponentKind;
-  x: number; y: number; z: number; // slot 0's grip point (block: centre of its footprint, z unused)
+  x: number; y: number; z: number; // slot 0's grip point (block: centre of its footprint, z unused; instrument: its model's origin)
   yaw: number;               // turn of the whole component about the base z axis
   rows: number;              // tray: along local y; side rack: levels along z
   cols: number;              // tray: along local x; side rack: along local y
@@ -38,6 +51,10 @@ export interface DeckComponent {
   color: string;
   openTo: number;            // how far the gripper opens here, % of its stroke: before a pick, and to let go
   filled: boolean;           // slots hold an item at the start of a motion preview
+  model?: string;            // instrument: the model drawn for it (INSTRUMENTS)
+  hide?: string[];           // instrument: links of the model left out of the drawing
+  twin?: string;             // instrument: the IvoryOS instrument it mirrors, when the deck has more than one of its kind
+  anchor?: Anchor;           // station, side rack: it rides on an instrument's named point
 }
 
 export interface SafePointDef {
@@ -90,7 +107,7 @@ export interface Project {
 }
 
 export const SKILL: Record<ComponentKind, Skill | null> = {
-  tray: 'top_down', station: 'top_down', side_rack: 'side_load', block: null,
+  tray: 'top_down', station: 'top_down', side_rack: 'side_load', block: null, instrument: null,
 };
 
 export const SKILL_LABEL: Record<Skill, string> = {
@@ -141,6 +158,12 @@ export const CATALOG: CatalogEntry[] = [
     make: () => ({ label: 'Instrument', kind: 'block', yaw: 0, rows: 1, cols: 1, colPitch: 0, rowPitch: 0, approach: 0,
       toolYaw: 0, size: [0.3, 0.3, 0.35], gripHeight: 0, openTo: 100, color: '#475569', filled: false, z: 0 }),
   },
+  ...Object.values(INSTRUMENTS).map((m): CatalogEntry => ({
+    key: m.id, label: m.short, hint: m.hint,
+    make: () => ({ label: m.short, kind: 'instrument', model: m.id, yaw: 0, rows: 1, cols: 1, colPitch: 0, rowPitch: 0, approach: 0,
+      toolYaw: 0, size: [m.bounds.max[0] - m.bounds.min[0], m.bounds.max[1] - m.bounds.min[1], m.bounds.max[2]], gripHeight: 0,
+      openTo: 100, color: '#e5e7eb', filled: false, z: 0 }),
+  })),
 ];
 
 // ------------------------------------------------------------------------------------------ names
@@ -171,7 +194,7 @@ export function className(name: string): string {
 // --------------------------------------------------------------------------------------- geometry
 
 export const skillOf = (c: DeckComponent): Skill | null => SKILL[c.kind];
-export const slotCount = (c: DeckComponent) => (c.kind === 'block' ? 0 : c.kind === 'station' ? 1 : c.rows * c.cols);
+export const slotCount = (c: DeckComponent) => (!SKILL[c.kind] ? 0 : c.kind === 'station' ? 1 : c.rows * c.cols);
 
 /** Where slot `i` is relative to slot 0, in the component's own frame. Row-major: index = row * cols + col. */
 export function slotOffset(c: DeckComponent, i: number): Vec3 {
@@ -310,4 +333,93 @@ export function linksOf(p: Project): Map<string, Set<string>> {
     if (t !== s.id && m.has(t)) { m.get(s.id)!.add(t); m.get(t)!.add(s.id); }
   }
   return m;
+}
+
+// ------------------------------------------------------------------- locations on an instrument
+
+const r6 = (v: number) => Math.round(v * 1e6) / 1e6 || 0;
+
+/** The model's named point an anchored location rides on, with the instrument it belongs to. */
+export function anchorOf(c: DeckComponent, p: Project): { host: DeckComponent; frame: ModelFrame } | null {
+  if (!c.anchor) return null;
+  const host = p.components.find((h) => h.id === c.anchor!.to && h.kind === 'instrument');
+  const frame = modelOf(host?.model)?.frames.find((f) => f.name === c.anchor!.frame);
+  return host && frame ? { host, frame } : null;
+}
+
+/** The way in an anchored location uses, if it is one of its point's own. */
+export function entryOf(c: DeckComponent, frame: ModelFrame): FrameEntry | undefined {
+  return frame.entries.find((e) => e.kind === c.kind && (e.kind === 'station' || e.yaw === c.anchor?.yaw));
+}
+
+/**
+ * Every anchored location put where its instrument's named point is: the point (the model's joints
+ * at their lower limits) turned and moved with the instrument, the grip point `gripHeight` above it.
+ * One whose instrument is gone stays where it was, as an ordinary location. The store runs this on
+ * every change, so nothing else has to know that some positions are derived.
+ */
+export function resolveAnchors(p: Project): Project {
+  let changed = false;
+  const components = p.components.map((c) => {
+    if (!c.anchor) return c;
+    const at = anchorOf(c, p);
+    if (!at) {
+      changed = true;
+      const { anchor: _gone, ...free } = c;
+      return free;
+    }
+    const { host, frame } = at;
+    const a = deg(host.yaw), ca = Math.cos(a), sa = Math.sin(a);
+    const x = r6(host.x + ca * frame.xyz[0] - sa * frame.xyz[1]);
+    const y = r6(host.y + sa * frame.xyz[0] + ca * frame.xyz[1]);
+    const z = r6(host.z + frame.xyz[2] + c.gripHeight);
+    const yaw = r6(((((host.yaw + c.anchor.yaw + 180) % 360) + 360) % 360) - 180);
+    if (x === c.x && y === c.y && z === c.z && yaw === c.yaw) return c;
+    changed = true;
+    return { ...c, x, y, z, yaw };
+  });
+  return changed ? { ...p, components } : p;
+}
+
+/** The way in to `frame` that faces the robot (the base frame's origin), of those that are open on the real instrument. */
+export function entryFacingRobot(host: DeckComponent, frame: ModelFrame): FrameEntry {
+  const open = frame.entries.filter((e) => !e.blocked);
+  const sides = open.filter((e) => e.kind === 'side_rack');
+  if (!sides.length) return open[0] ?? frame.entries[0];
+  const toRobot = Math.atan2(-host.y, -host.x);
+  // a side-load entry goes in along its yaw, so it is come at from the opposite side
+  const facing = (e: FrameEntry) => Math.cos(deg(host.yaw + e.yaw) + Math.PI - toRobot);
+  return sides.reduce((best, e) => (facing(e) > facing(best) + 1e-9 ? e : best));
+}
+
+/** A location on an instrument's named point, reached by `entry` (resolveAnchors places it). */
+export function makeAnchored(p: Project, host: DeckComponent, frame: ModelFrame, entry: FrameEntry): DeckComponent {
+  const id = uniqueId(slug(`${host.id}_${frame.key}`), allIds(p));
+  const side = entry.kind === 'side_rack';
+  const c: DeckComponent = {
+    id, label: `${host.label} ${frame.short}`, kind: entry.kind, x: host.x, y: host.y, z: host.z, yaw: host.yaw,
+    rows: 1, cols: 1, colPitch: 0.03, rowPitch: 0.03, approach: entry.approach, toolYaw: entry.toolYaw, safePoint: p.home,
+    size: side ? [0.02, 0.02, 0.02] : [0.04, 0.04, 0.02], gripHeight: frame.gripHeight, color: '#94a3b8', openTo: 100, filled: false,
+    anchor: { to: host.id, frame: frame.name, yaw: side ? entry.yaw : 0 },
+  };
+  const placed = resolveAnchors({ ...p, components: [...p.components, c] }).components.find((x) => x.id === id)!;
+  // entered from the safe point nearest its approach point
+  const out = approachVector(placed);
+  return { ...placed, safePoint: nearestSafePoint(p, placed.x + out[0], placed.y + out[1], placed.z + out[2]) ?? p.home };
+}
+
+/** A location turned to another of its point's ways in. */
+export function withEntry(c: DeckComponent, entry: FrameEntry): DeckComponent {
+  if (!c.anchor) return c;
+  return { ...c, kind: entry.kind, toolYaw: entry.toolYaw, approach: entry.approach, taught: undefined, taughtFrom: undefined,
+    anchor: { ...c.anchor, yaw: entry.kind === 'side_rack' ? entry.yaw : 0 } };
+}
+
+/** The locations that ride on an instrument. */
+export const anchoredTo = (p: Project, id: string) => p.components.filter((c) => c.anchor?.to === id);
+
+
+/** The deck without a component and, for an instrument, without the locations that ride on it. */
+export function removeComponent(p: Project, id: string): Project {
+  return { ...p, components: p.components.filter((c) => c.id !== id && c.anchor?.to !== id) };
 }

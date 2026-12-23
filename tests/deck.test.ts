@@ -244,7 +244,7 @@ print(json.dumps(out))`;
   });
 
   it('types its methods for IvoryOS: locations as a Literal, one pick and place per location', () => {
-    expect(source).toMatch(/^LocationName = Literal\["vial_tray", "balance", "capper", "slide_rack"\]$/m);
+    expect(source).toMatch(/^LocationName = Literal\["vial_tray", "balance", "capper", "slide_rack", "xpr_balance_pan"\]$/m);
     expect(source).toMatch(/def pick_from_vial_tray\(self, index: int = 0\) -> None:/);
     expect(source).toMatch(/def place_on_balance\(self\) -> None:/);
     expect(source).toMatch(/def place_in_slide_rack\(self, index: int = 0\) -> None:/);

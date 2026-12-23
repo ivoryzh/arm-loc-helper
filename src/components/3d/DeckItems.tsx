@@ -6,12 +6,14 @@ import type { ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { componentReach, type Reach } from '../../lib/checks';
 import { approachMatrix, gripOf, linksOf, slotCount, slotMatrix, slotOffset, type DeckComponent, type Project } from '../../lib/deck';
+import { modelOf } from '../../lib/instruments';
 import { fk } from '../../lib/kinematics';
 import { fromPose, multiply, type Mat4 } from '../../lib/mat4';
 import { ROBOTS } from '../../lib/robots';
 import { flangeToTcp, safePointTcp } from '../../lib/runtimeDeck';
 import type { Selection } from '../../state';
 import { itemKind, placeholderRadius } from '../../lib/items';
+import { InstrumentBody } from './InstrumentBody';
 import { Item } from './items';
 
 const REACH_COLOR: Record<Reach, string> = { ok: '#14b8a6', elbow_down: '#f59e0b', none: '#ef4444' };
@@ -21,10 +23,13 @@ const pos = (m: Mat4): [number, number, number] => [m[3], m[7], m[11]];
 
 /** The body of a component, in its own frame (origin at slot 0's grip point, unturned). */
 function Body({ c, benchZ, selected }: { c: DeckComponent; benchZ: number; selected: boolean }) {
+  const model = c.kind === 'instrument' ? modelOf(c.model) : undefined;
+  if (model) return <InstrumentBody c={c} model={model} selected={selected} />;
+  if (c.anchor) return null; // a location on an instrument: the instrument is its body
   const floor = benchZ - c.z; // the bench, in the component's frame
   const color = selected ? new THREE.Color(c.color).offsetHSL(0, 0, 0.12) : c.color;
   const mat = <meshStandardMaterial color={color} roughness={0.7} />;
-  if (c.kind === 'block') {
+  if (c.kind === 'block' || c.kind === 'instrument') {
     return (
       <mesh position={[0, 0, c.size[2] / 2]} castShadow receiveShadow>
         <boxGeometry args={c.size} />
@@ -90,8 +95,8 @@ export const ComponentBody = forwardRef<THREE.Group, ComponentProps>(function Co
   return (
     <group ref={ref} position={[c.x, c.y, z]} rotation={[0, 0, (c.yaw * Math.PI) / 180]} onClick={onPick} userData={{ id: c.id }}>
       <Body c={c} benchZ={project.benchZ} selected={selected} />
-      {showLabels && (
-        <Html position={[0, 0, c.kind === 'block' ? c.size[2] + 0.03 : c.approach + 0.03]} center zIndexRange={[20, 0]} style={{ pointerEvents: 'none' }}>
+      {showLabels && (!c.anchor || selected) && (
+        <Html position={[0, 0, c.kind === 'block' || c.kind === 'instrument' ? c.size[2] + 0.03 : c.anchor ? 0.04 : c.approach + 0.03]} center zIndexRange={[20, 0]} style={{ pointerEvents: 'none' }}>
           <div className={`label3d ${selected ? 'selected' : ''}`}>{c.label}</div>
         </Html>
       )}

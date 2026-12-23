@@ -1,9 +1,9 @@
 // Left column: the catalog to drag onto the bench (a tile each, its description on hover), and the
 // deck's outline.
-import { Box, Diamond, FlaskConical, Grid3x3, House, LayoutPanelLeft, MapPin, Scale, Trash2 } from 'lucide-react';
+import { Box, CornerDownRight, Diamond, FlaskConical, Grid3x3, House, LayoutPanelLeft, MapPin, Microscope, Scale, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { Finding } from '../../lib/checks';
-import { CATALOG, slotCount, type ComponentKind } from '../../lib/deck';
+import { CATALOG, anchoredTo, slotCount, type ComponentKind } from '../../lib/deck';
 import { useStore } from '../../state';
 
 export const DRAG_TYPE = 'application/x-arm-loc-helper';
@@ -13,6 +13,7 @@ const KIND_ICON: Record<ComponentKind, ReactNode> = {
   station: <Scale size={15} />,
   side_rack: <LayoutPanelLeft size={15} />,
   block: <Box size={15} />,
+  instrument: <Microscope size={15} />,
 };
 
 const CARD_ICON: Record<string, ReactNode> = {
@@ -47,7 +48,7 @@ export function Library({ onAdd, findings }: { onAdd: (key: string) => void; fin
             onFocus={(e) => showTip(c.key, c.hint, e.currentTarget)} onBlur={() => setTip(null)}
             onDragStart={(e) => { setTip(null); e.dataTransfer.setData(DRAG_TYPE, c.key); e.dataTransfer.effectAllowed = 'copy'; }}
             onClick={() => onAdd(c.key)}>
-            <span className="card-icon">{CARD_ICON[c.key]}</span>
+            <span className="card-icon">{CARD_ICON[c.key] ?? <Microscope size={18} />}</span>
             <strong>{c.label}</strong>
           </button>
         ))}
@@ -60,12 +61,13 @@ export function Library({ onAdd, findings }: { onAdd: (key: string) => void; fin
 
       <div className="panel-title">Deck <span className="muted">{project.components.length + project.safePoints.length}</span></div>
       <ul className="outline">
-        {project.components.map((c) => {
+        {/* a location on an instrument is listed under it */}
+        {project.components.filter((c) => !c.anchor).flatMap((c) => [c, ...anchoredTo(project, c.id)]).map((c) => {
           const n = count(c.id);
           return (
             <li key={c.id}>
               <button className={selection?.type === 'component' && selection.id === c.id ? 'active' : ''} onClick={() => select({ type: 'component', id: c.id })}>
-                {KIND_ICON[c.kind]}<span className="grow">{c.label}</span>
+                {c.anchor ? <CornerDownRight size={15} /> : KIND_ICON[c.kind]}<span className="grow">{c.label}</span>
                 {slotCount(c) > 1 && <span className="muted small">{slotCount(c)}</span>}
                 {n > 0 && <span className="badge error">{n}</span>}
               </button>

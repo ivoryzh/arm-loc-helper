@@ -5,7 +5,7 @@ import type { DeckComponent } from './deck';
 export type ItemKind = 'vial' | 'plate' | 'placeholder';
 
 export function itemKind(c: DeckComponent): ItemKind | null {
-  if (c.kind === 'block') return null;
+  if (c.kind === 'block' || c.kind === 'instrument') return null;
   if (c.kind === 'side_rack') return 'placeholder'; // a rack takes slides, plates, tubes: no one shape
   return c.gripHeight < 0.015 ? 'plate' : 'vial';
 }
