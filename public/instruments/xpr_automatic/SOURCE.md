@@ -1,6 +1,6 @@
 # XPR Automatic balance model
 
-Copied from https://github.com/ivoryzh/sdl-instrument-models (`instruments/xpr_automatic`, commit eb8fe16, MIT: see `LICENSE`).
+Copied from https://github.com/ivoryzh/sdl-instrument-models (`instruments/xpr_automatic`, commit ac8b007, MIT: see `LICENSE`).
 Do not edit these files here: change `params.json` (or the binding) in that repository, rebuild, and copy again:
 
     urdf/xpr_automatic.urdf                              the balance with an empty dosing head holder

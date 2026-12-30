@@ -116,9 +116,9 @@
   </link>
   <link name="terminal">
     <inertial>
-      <origin xyz="0.00025 0 0.02799" rpy="0 0 0"/>
+      <origin xyz="0.00025 0 0.02825" rpy="0 0 0"/>
       <mass value="1.2"/>
-      <inertia ixx="0.00411591" ixy="0" ixz="0" iyy="0.00217663" iyz="0" izz="0.00566573"/>
+      <inertia ixx="0.00412163" ixy="0" ixz="0" iyy="0.00218235" iyz="0" izz="0.00566573"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
